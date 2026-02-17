@@ -1,0 +1,483 @@
+openapi: 3.0.3
+info:
+  title: Smart Airport Ride Pooling API
+  description: |
+    Backend system for grouping airport passengers into shared cabs
+    with optimized routes and dynamic pricing.
+
+    ## Features
+    - **Passenger pooling** with graph-based matching algorithm
+    - **Dynamic pricing** with surge, pool discounts, and luggage surcharges
+    - **Real-time cancellation** handling with mutex-locked pool state
+    - **Concurrency-safe** operations with optimistic locking
+    - **Rate limiting** at 100 requests/minute
+  version: 1.0.0
+  contact:
+    name: API Support
+
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+
+tags:
+  - name: Passengers
+    description: Passenger registration and management
+  - name: Cabs
+    description: Cab registration and status management
+  - name: Rides
+    description: Ride pooling, cancellation, and fare estimation
+  - name: Bookings
+    description: Booking history
+  - name: System
+    description: Health check and metrics
+
+paths:
+  /api/v1/passengers:
+    post:
+      tags: [Passengers]
+      summary: Register a new passenger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePassengerRequest'
+            example:
+              name: "John Doe"
+              phone: "+91-9876543210"
+              pickupLat: 12.9716
+              pickupLng: 77.5946
+              destLat: 13.1986
+              destLng: 77.7066
+              luggageCount: 2
+              luggageSize: "MEDIUM"
+              maxDetourPercent: 20
+      responses:
+        '201':
+          description: Passenger registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Passenger'
+        '400':
+          description: Validation error
+    get:
+      tags: [Passengers]
+      summary: List passengers
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [WAITING, MATCHED, IN_RIDE, COMPLETED, CANCELLED]
+      responses:
+        '200':
+          description: List of passengers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Passenger'
+
+  /api/v1/passengers/{id}:
+    get:
+      tags: [Passengers]
+      summary: Get passenger by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Passenger details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Passenger'
+        '404':
+          description: Passenger not found
+
+  /api/v1/cabs:
+    post:
+      tags: [Cabs]
+      summary: Register a new cab
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCabRequest'
+            example:
+              licensePlate: "KA-01-AB-1234"
+              driverName: "Rajesh Kumar"
+              seatCapacity: 4
+              luggageCapacity: 12
+              currentLat: 12.9716
+              currentLng: 77.5946
+      responses:
+        '201':
+          description: Cab registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cab'
+    get:
+      tags: [Cabs]
+      summary: List available cabs
+      responses:
+        '200':
+          description: List of available cabs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Cab'
+
+  /api/v1/cabs/{id}:
+    get:
+      tags: [Cabs]
+      summary: Get cab by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Cab details
+        '404':
+          description: Cab not found
+
+  /api/v1/cabs/{id}/status:
+    patch:
+      tags: [Cabs]
+      summary: Update cab status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [AVAILABLE, IN_RIDE, OFFLINE]
+      responses:
+        '200':
+          description: Status updated
+        '404':
+          description: Cab not found
+
+  /api/v1/rides/request:
+    post:
+      tags: [Rides]
+      summary: Request a ride (triggers pool formation)
+      description: |
+        Triggers the pooling algorithm which:
+        1. Finds all waiting passengers
+        2. Builds a compatibility graph
+        3. Greedily forms pools respecting seat/luggage constraints
+        4. Optimizes routes within each pool
+        5. Calculates dynamic fares
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passengerId]
+              properties:
+                passengerId:
+                  type: string
+                  format: uuid
+            example:
+              passengerId: "550e8400-e29b-41d4-a716-446655440000"
+      responses:
+        '201':
+          description: Ride pool formed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RidePool'
+        '422':
+          description: No cabs available or cannot form pool
+
+  /api/v1/rides/{id}:
+    get:
+      tags: [Rides]
+      summary: Get ride pool details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Ride pool details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RidePool'
+        '404':
+          description: Ride pool not found
+
+  /api/v1/rides/{id}/cancel:
+    post:
+      tags: [Rides]
+      summary: Cancel a ride (real-time)
+      description: |
+        Cancels a passenger's ride from a pool with mutex locking.
+        If the pool becomes empty, the entire pool and cab are released.
+        Remaining passengers' routes are recalculated.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passengerId]
+              properties:
+                passengerId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Ride cancelled
+        '409':
+          description: Concurrent modification
+        '422':
+          description: Cannot cancel (ride completed/already cancelled)
+
+  /api/v1/rides/{id}/complete:
+    post:
+      tags: [Rides]
+      summary: Complete a ride
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Ride completed
+
+  /api/v1/rides/fare/estimate:
+    get:
+      tags: [Rides]
+      summary: Get fare estimate
+      parameters:
+        - name: pickupLat
+          in: query
+          required: true
+          schema: { type: number }
+        - name: pickupLng
+          in: query
+          required: true
+          schema: { type: number }
+        - name: destLat
+          in: query
+          required: true
+          schema: { type: number }
+        - name: destLng
+          in: query
+          required: true
+          schema: { type: number }
+        - name: luggageCount
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: luggageSize
+          in: query
+          schema: { type: string, enum: [SMALL, MEDIUM, LARGE], default: MEDIUM }
+        - name: poolSize
+          in: query
+          schema: { type: integer, default: 2 }
+      responses:
+        '200':
+          description: Fare breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PricingResult'
+
+  /api/v1/bookings/{passengerId}:
+    get:
+      tags: [Bookings]
+      summary: Get booking history for a passenger
+      parameters:
+        - name: passengerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of bookings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+
+  /api/v1/health:
+    get:
+      tags: [System]
+      summary: Health check
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  version: { type: string }
+                  uptime: { type: number }
+                  timestamp: { type: string }
+
+  /api/v1/metrics:
+    get:
+      tags: [System]
+      summary: System metrics
+      responses:
+        '200':
+          description: Current system metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  waitingPassengers: { type: integer }
+                  availableCabs: { type: integer }
+                  activePoolCount: { type: integer }
+                  activeLocks: { type: integer }
+                  timestamp: { type: string }
+
+components:
+  schemas:
+    CreatePassengerRequest:
+      type: object
+      required: [name, phone, pickupLat, pickupLng, destLat, destLng, luggageCount, luggageSize, maxDetourPercent]
+      properties:
+        name: { type: string }
+        phone: { type: string }
+        pickupLat: { type: number, minimum: -90, maximum: 90 }
+        pickupLng: { type: number, minimum: -180, maximum: 180 }
+        destLat: { type: number, minimum: -90, maximum: 90 }
+        destLng: { type: number, minimum: -180, maximum: 180 }
+        luggageCount: { type: integer, minimum: 0, maximum: 10 }
+        luggageSize: { type: string, enum: [SMALL, MEDIUM, LARGE] }
+        maxDetourPercent: { type: number, minimum: 0, maximum: 100 }
+
+    Passenger:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { type: string }
+        pickup: { $ref: '#/components/schemas/Location' }
+        destination: { $ref: '#/components/schemas/Location' }
+        luggageCount: { type: integer }
+        luggageSize: { type: string }
+        maxDetourPercent: { type: number }
+        status: { type: string, enum: [WAITING, MATCHED, IN_RIDE, COMPLETED, CANCELLED] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateCabRequest:
+      type: object
+      required: [licensePlate, driverName, seatCapacity, luggageCapacity, currentLat, currentLng]
+      properties:
+        licensePlate: { type: string }
+        driverName: { type: string }
+        seatCapacity: { type: integer, minimum: 1, maximum: 8 }
+        luggageCapacity: { type: integer, minimum: 1 }
+        currentLat: { type: number }
+        currentLng: { type: number }
+
+    Cab:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        licensePlate: { type: string }
+        driverName: { type: string }
+        seatCapacity: { type: integer }
+        luggageCapacity: { type: integer }
+        currentLocation: { $ref: '#/components/schemas/Location' }
+        status: { type: string, enum: [AVAILABLE, IN_RIDE, OFFLINE] }
+
+    RidePool:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        cabId: { type: string, format: uuid }
+        status: { type: string, enum: [FORMING, CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        passengers: { type: array, items: { type: string } }
+        route: { type: array, items: { $ref: '#/components/schemas/RouteStop' } }
+        totalDistance: { type: number }
+        estimatedTime: { type: number }
+        version: { type: integer }
+
+    Booking:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        passengerId: { type: string, format: uuid }
+        ridePoolId: { type: string, format: uuid }
+        fare: { type: number }
+        status: { type: string, enum: [PENDING, CONFIRMED, CANCELLED, COMPLETED] }
+        paymentStatus: { type: string, enum: [PENDING, PAID, REFUNDED] }
+
+    Location:
+      type: object
+      properties:
+        lat: { type: number }
+        lng: { type: number }
+
+    RouteStop:
+      type: object
+      properties:
+        location: { $ref: '#/components/schemas/Location' }
+        passengerId: { type: string }
+        type: { type: string, enum: [PICKUP, DROPOFF] }
+        order: { type: integer }
+
+    PricingResult:
+      type: object
+      properties:
+        baseFare: { type: number }
+        distanceCharge: { type: number }
+        timeCharge: { type: number }
+        surgeMultiplier: { type: number }
+        poolDiscount: { type: number }
+        luggageSurcharge: { type: number }
+        totalFare: { type: number }
