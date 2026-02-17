@@ -41,23 +41,6 @@ router.post('/', validatePassenger, async (req: Request, res: Response, next: Ne
 });
 
 /**
- * GET /api/v1/passengers/:id
- * Get passenger by ID
- */
-router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const passenger = await passengerRepo.findById(req.params.id);
-        if (!passenger) {
-            res.status(404).json({ error: 'Passenger not found' });
-            return;
-        }
-        res.json(passenger);
-    } catch (err) {
-        next(err);
-    }
-});
-
-/**
  * GET /api/v1/passengers?status=WAITING
  * List passengers, optionally filtered by status
  */
@@ -71,6 +54,23 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
             const passengers = await passengerRepo.findByStatus(PassengerStatus.WAITING);
             res.json(passengers);
         }
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * GET /api/v1/passengers/:id
+ * Get passenger by ID
+ */
+router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const passenger = await passengerRepo.findById(req.params.id);
+        if (!passenger) {
+            res.status(404).json({ error: 'Passenger not found' });
+            return;
+        }
+        res.json(passenger);
     } catch (err) {
         next(err);
     }

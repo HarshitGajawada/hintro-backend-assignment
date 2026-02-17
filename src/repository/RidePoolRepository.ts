@@ -6,7 +6,7 @@ import {
     RouteStop,
 } from '../domain/models';
 import { IRidePoolRepository } from './interfaces';
-import { query } from '../database/connection';
+import { query, withTransaction } from '../database/connection';
 import { ConcurrencyError } from '../domain/errors';
 
 function rowToRidePool(row: any): RidePool {
@@ -14,7 +14,7 @@ function rowToRidePool(row: any): RidePool {
         id: row.id,
         cabId: row.cab_id,
         status: row.status as RidePoolStatus,
-        passengers: [],             // populated via join table
+        passengers: [],
         route: (row.route || []) as RouteStop[],
         totalDistance: row.total_distance,
         estimatedTime: row.estimated_time,
@@ -26,29 +26,30 @@ function rowToRidePool(row: any): RidePool {
 
 export class RidePoolRepository implements IRidePoolRepository {
     async create(pool: RidePool): Promise<RidePool> {
-        const rows = await query(
-            `INSERT INTO ride_pools
-         (id, cab_id, status, total_distance, estimated_time, route, version)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)
-       RETURNING *`,
-            [
-                pool.id, pool.cabId, pool.status,
-                pool.totalDistance, pool.estimatedTime,
-                JSON.stringify(pool.route), pool.version,
-            ],
-        );
-
-        // Insert passenger associations
-        for (const pid of pool.passengers) {
-            await query(
-                'INSERT INTO ride_pool_passengers (ride_pool_id, passenger_id) VALUES ($1, $2)',
-                [pool.id, pid],
+        return withTransaction(async (client) => {
+            const { rows } = await client.query(
+                `INSERT INTO ride_pools
+             (id, cab_id, status, total_distance, estimated_time, route, version)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)
+           RETURNING *`,
+                [
+                    pool.id, pool.cabId, pool.status,
+                    pool.totalDistance, pool.estimatedTime,
+                    JSON.stringify(pool.route), pool.version,
+                ],
             );
-        }
 
-        const rp = rowToRidePool(rows[0]);
-        rp.passengers = [...pool.passengers];
-        return rp;
+            for (const pid of pool.passengers) {
+                await client.query(
+                    'INSERT INTO ride_pool_passengers (ride_pool_id, passenger_id) VALUES ($1, $2)',
+                    [pool.id, pid],
+                );
+            }
+
+            const rp = rowToRidePool(rows[0]);
+            rp.passengers = [...pool.passengers];
+            return rp;
+        });
     }
 
     async findById(id: string): Promise<RidePool | null> {

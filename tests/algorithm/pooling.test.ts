@@ -1,6 +1,4 @@
-// ============================================================
 // Unit Tests — Pooling Algorithm
-// ============================================================
 
 import { formRidePools } from '../../src/algorithm/pooling';
 import {

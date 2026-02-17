@@ -1,6 +1,4 @@
-// ============================================================
 // Unit Tests — Concurrency (PoolLockManager)
-// ============================================================
 
 import { PoolLockManager } from '../../src/concurrency/PoolLockManager';
 

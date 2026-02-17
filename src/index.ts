@@ -24,6 +24,14 @@ import { BookingRepository } from './repository/BookingRepository';
 
 const app = express();
 
+// Shared service instances (avoid re-creating per request)
+const passengerRepo = new PassengerRepository();
+const cabRepo = new CabRepository();
+const ridePoolRepo = new RidePoolRepository();
+const bookingRepo = new BookingRepository();
+const bookingService = new BookingService(bookingRepo);
+const rideService = new RideService(passengerRepo, cabRepo, ridePoolRepo, bookingService);
+
 app.use(helmet());
 app.use(cors());
 app.use(express.json());
@@ -61,12 +69,6 @@ app.get('/api/v1/health', (_req, res) => {
 
 app.get('/api/v1/metrics', async (_req, res, next) => {
     try {
-        const passengerRepo = new PassengerRepository();
-        const cabRepo = new CabRepository();
-        const ridePoolRepo = new RidePoolRepository();
-        const bookingRepo = new BookingRepository();
-        const bookingService = new BookingService(bookingRepo);
-        const rideService = new RideService(passengerRepo, cabRepo, ridePoolRepo, bookingService);
         const metrics = await rideService.getMetrics();
         res.json(metrics);
     } catch (err) {
